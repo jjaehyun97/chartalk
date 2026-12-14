@@ -2,8 +2,9 @@
 
 AI 캐릭터와 롤플레이 채팅을 하는 모바일 웹 앱입니다. 의존성 없는 단일 HTML 파일(`dist/index.html`)로 빌드됩니다.
 
-- **오프라인 데모 모드(기본)**: API 키 없이 규칙 기반 롤플레이 엔진으로 대화
-- **Claude 모드**: 마이 탭에서 API 키 입력 → Claude API로 스트리밍 대화 (기본 `claude-opus-5-5`)
+- **서버 AI 모드(추천)**: `server/server.mjs`가 앱을 제공하고 Claude API를 중계한다. 키는 서버에만 있고 방문자는 키 없이 실제 AI와 대화한다. 서버가 AI 키를 갖고 있으면 앱이 자동으로 이 모드를 켠다.
+- **내 키 모드**: 마이 탭에서 본인 Anthropic API 키 입력 (키는 브라우저 localStorage에 저장)
+- **오프라인 데모 모드**: AI 없이 미리 만든 문장으로 답하는 규칙 기반 엔진 (서버가 없을 때 기본값)
 
 ## 기능
 - 홈 탐색(검색·카테고리·추천 배너·인기 캐릭터), 오리지널 시드 캐릭터 10종
@@ -16,11 +17,21 @@ node build.mjs          # src/ → dist/index.html
 open dist/index.html    # 브라우저에서 바로 열기
 ```
 
+## 서버 실행 (서버 AI 모드)
+```bash
+cp server/.env.example server/.env   # ANTHROPIC_API_KEY 입력, chmod 600
+node build.mjs && node server/server.mjs   # 기본 127.0.0.1:8795
+```
+운영 예시: `server/chartalk.service`(systemd), `server/Caddyfile.snippet`(HTTPS 리버스 프록시).
+보호 장치: 모델 허용 목록, `max_tokens`·입력 글자 수·effort 상한, IP별 분당/일일 및 전역 일일 요청 제한, 동시 요청 제한, 다른 사이트에서의 호출 차단(Origin/Sec-Fetch-Site/Content-Type), 업스트림 타임아웃, CSP 등 보안 헤더.
+비용 관리를 위해 Anthropic 콘솔에서 월 지출 한도도 설정해 두는 것을 권장한다.
+
 ## 테스트
 ```bash
 npm install && npx playwright install chromium
 node build.mjs && node tests/e2e.mjs        # E2E 28개
 node tests/final-verify.mjs                 # 독립 최종 검증 20개
+node tests/server.test.mjs                  # 중계 서버 25개 (가짜 업스트림)
 ```
 
 ## 구조
@@ -34,4 +45,4 @@ node tests/final-verify.mjs                 # 독립 최종 검증 20개
 | `report/` | 검증 보고서 PDF, 스크린샷, 보고서 생성 스크립트 |
 
 ## 주의
-- API 키는 브라우저 localStorage에 저장됩니다. 실제 서비스로 내려면 키를 보관하는 서버 프록시가 필요합니다.
+- 내 키 모드의 API 키는 브라우저 localStorage에 저장됩니다. 공개 서비스에는 서버 AI 모드를 쓰세요.
