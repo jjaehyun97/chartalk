@@ -1018,7 +1018,8 @@
       '<span class="field-hint">대화에서 {{user}}의 설정으로 사용돼요.</span></label></section>' +
       '<section class="card"><h3>AI 설정</h3>' +
       '<label class="field"><span class="field-label">모드</span><select class="field-input" data-testid="mode-select" id="mode-select">' +
-      (srv && srv.ai ? opt('server', '서버 AI (키 없이 바로 사용 · 추천)', s.mode) : '') +
+      (srv && srv.ai ? opt('server', '서버 AI (키 없이 바로 사용 · 추천)', s.mode)
+        : s.mode === 'server' ? opt('server', '서버 AI (연결 확인 중…)', s.mode) : '') +
       opt('claude', '내 Claude API 키 사용', s.mode) + opt('offline', '오프라인 데모 (AI 없이 규칙 기반)', s.mode || 'offline') + '</select>' +
       '<span class="field-hint">' + (srv && srv.ai ? '서버 AI 모드는 실제 AI(Claude)가 답해요. API 키가 필요 없어요.' : '실제 AI 답변을 받으려면 Claude API 키가 필요해요. 오프라인 데모는 미리 만든 문장으로만 답해요.') + '</span></label>' +
       '<div id="claude-opts"' + (s.mode === 'offline' ? ' class="dim"' : '') + '>' +
@@ -1048,7 +1049,11 @@
       '<p class="footnote">CharTalk 캐릭톡 · 모든 캐릭터는 가상의 인물이며 AI가 생성한 응답은 사실과 다를 수 있어요.</p>';
 
     var modeSel = $('#mode-select', page);
+    var form = $('#settings-form', page);
+    form.addEventListener('input', function () { form.dataset.dirty = '1'; });
+    form.addEventListener('change', function () { form.dataset.dirty = '1'; });
     modeSel.addEventListener('change', function () {
+      form.dataset.modeTouched = '1';
       $('#claude-opts', page).classList.toggle('dim', modeSel.value === 'offline');
       $('#key-field', page).hidden = modeSel.value !== 'claude';
     });
@@ -1062,12 +1067,13 @@
       var patch = {
         persona: { name: $('#persona-name', page).value.trim(), bio: $('#persona-bio', page).value.trim() },
         mode: modeSel.value,
-        modeChosen: true,
         model: $('#model-select', page).value,
         length: $('#length-select', page).value,
         effort: $('#effort-select', page).value
       };
       if (keyIn) patch.apiKey = keyIn;
+      // 모드를 실제로 바꿨을 때만 '직접 고름'으로 기억한다(닉네임만 저장해도 고정되지 않게).
+      if (patch.mode !== cur.mode) { patch.modeChosen = true; patch.serverDowngraded = false; }
       try {
         CT.store.saveSettings(patch);
         var finalKey = keyIn || cur.apiKey;
@@ -1158,9 +1164,33 @@
   }
   render();
   // 같은 출처의 CharTalk 서버가 있으면 AI 모드를 켠다(정적 호스팅이면 조용히 오프라인 유지).
-  if (CT.server && CT.server.detect) {
+  function runDetect() {
+    if (!(CT.server && CT.server.detect) || CT.server.info()) return;
     CT.server.detect().then(function (info) {
-      if (info && info.ai && S.route && S.route.name === 'me' && !activeModal) render();
+      if (!(info && info.ai && S.route && S.route.name === 'me' && !activeModal)) return;
+      var form = document.getElementById('settings-form');
+      if (form && form.dataset.dirty) {
+        // 사용자가 입력 중이면 화면을 다시 그리지 않고 모드 선택지만 갱신한다.
+        var sel = document.getElementById('mode-select');
+        var cur = sel && sel.querySelector('option[value="server"]');
+        if (sel && !cur) {
+          var o = document.createElement('option');
+          o.value = 'server'; o.textContent = '서버 AI (키 없이 바로 사용 · 추천)';
+          sel.insertBefore(o, sel.firstChild);
+        } else if (cur) cur.textContent = '서버 AI (키 없이 바로 사용 · 추천)';
+        if (sel && !form.dataset.modeTouched) {
+          sel.value = CT.store.getSettings().mode;
+          var co = document.getElementById('claude-opts'), kf = document.getElementById('key-field');
+          if (co) co.classList.toggle('dim', sel.value === 'offline');
+          if (kf) kf.hidden = sel.value !== 'claude';
+        }
+        return;
+      }
+      render();
     }).catch(function () { /* ignore */ });
   }
+  runDetect();
+  // 첫 확인이 연결 실패였다면(서버 재시작 중 등) 마이 화면에 들어오거나 온라인이 될 때 다시 확인한다.
+  window.addEventListener('hashchange', function () { if (/^#\/me/.test(location.hash)) runDetect(); });
+  window.addEventListener('online', runDetect);
 })();

@@ -296,6 +296,7 @@
     var out = clone(DEFAULT_SETTINGS);
     if (s.mode === 'claude' || s.mode === 'offline' || s.mode === 'server') out.mode = s.mode;
     if (s.modeChosen === true) out.modeChosen = true;
+    if (s.serverDowngraded === true) out.serverDowngraded = true;
     if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
     if (typeof s.model === 'string' && s.model.trim()) out.model = s.model.trim();
     if (['short', 'normal', 'long'].indexOf(s.length) >= 0) out.length = s.length;
@@ -540,6 +541,7 @@
       state.chats = chats;
       state.settings = settings;
       persist('characters'); persist('chats'); persist('settings');
+      reconcileMode();
       changed('import');
       return true;
     },
@@ -550,6 +552,7 @@
       state.settings = clone(DEFAULT_SETTINGS);
       persist('characters'); persist('settings');
       rawSet('version', DATA_VERSION);
+      reconcileMode();
       changed('reset');
       return true;
     }
@@ -1547,13 +1550,17 @@
     var status = e && (e.status || (e.response && e.response.status));
     var tail = ' (마이 > AI 설정에서 오프라인 데모 모드로 전환할 수도 있어요.)';
     var msg;
-    if (status === 401) msg = 'API 키가 올바르지 않아요. 키를 다시 확인해 주세요.';
+    var apiMsg = str(e && e.error && e.error.error && e.error.error.message);
+    // 서버 AI 모드: 서버가 만든 한국어 설명을 그대로 보여 준다.
+    if (apiMsg && /[가-힣]/.test(apiMsg)) msg = apiMsg;
+    else if (status === 401) msg = 'API 키가 올바르지 않아요. 키를 다시 확인해 주세요.';
     else if (status === 403) msg = '이 API 키로는 해당 모델을 사용할 권한이 없어요.';
     else if (status === 404) msg = '선택한 모델을 찾을 수 없어요. 다른 모델을 선택해 보세요.';
     else if (status === 413) msg = '대화가 너무 길어요. 새 대화를 시작해 보세요.';
     else if (status === 429) msg = '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.';
     else if (status === 529 || (status && status >= 500)) msg = 'Claude 서버가 일시적으로 혼잡해요. 잠시 후 다시 시도해 주세요.';
     else if (status === 400) msg = '요청이 거절되었어요: ' + str(e && e.error && e.error.error && e.error.error.message || (e && e.message) || '').slice(0, 160);
+    else if (e && /stream ended|without producing|terminated|premature|aborted|socket hang up|other side closed/i.test(str(e.message))) msg = '답변을 받는 중 연결이 끊겼어요. 다시 시도해 주세요.';
     else if (e && /fetch|network|Failed|ECONN|Connection/i.test(str(e.message || e.name))) msg = '네트워크 연결에 실패했어요. 인터넷 연결을 확인해 주세요.';
     else msg = str(e && e.message) || '알 수 없는 오류가 발생했어요.';
     var err = new Error(msg + (e && e.message && e.message.indexOf('오프라인') >= 0 ? '' : tail));
@@ -1563,6 +1570,7 @@
     return err;
   }
 
+  var HISTORY_CHAR_BUDGET = 36000;
   function toApiMessages(history) {
     var out = [];
     history.forEach(function (m) {
@@ -1572,6 +1580,16 @@
       if (last && last.role === m.role) last.content += '\n\n' + t;
       else out.push({ role: m.role, content: t });
     });
+    // 오래된 메시지부터 빼서 전체 길이를 예산 안으로 맞춘다(서버 중계의 길이 상한보다 작게).
+    var total = 0, keep = out.length;
+    for (var i = out.length - 1; i >= 0; i--) {
+      total += out[i].content.length;
+      if (total > HISTORY_CHAR_BUDGET && i < out.length - 1) break;
+      keep = i;
+    }
+    out = out.slice(keep);
+    var lastMsg = out[out.length - 1];
+    if (lastMsg && lastMsg.content.length > HISTORY_CHAR_BUDGET) lastMsg.content = lastMsg.content.slice(-HISTORY_CHAR_BUDGET);
     if (!out.length || out[0].role !== 'user') out.unshift({ role: 'user', content: '(대화 시작)' });
     if (out[out.length - 1].role !== 'user') out.push({ role: 'user', content: '(계속)' });
     return out;
@@ -1590,28 +1608,52 @@
   }
   function isOnline(settings) { return !!settings && (settings.mode === 'claude' || settings.mode === 'server'); }
   // 같은 출처의 CharTalk 서버(/api/health)가 AI 키를 갖고 있는지 확인한다.
+  // 서버가 앱 HTML에 넣어 주는 <meta name="chartalk-server"> 가 있을 때만 확인한다
+  // (GitHub Pages 같은 정적 호스팅에서 404 콘솔 오류를 내지 않도록).
   var serverInfo = null;
-  async function detectServer() {
-    if (serverInfo) return serverInfo;
-    var info = { available: false, ai: false };
+  function hasServerMarker() {
     try {
-      if (typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && typeof fetch === 'function') {
-        var r = await fetch('api/health', { cache: 'no-store' });
-        if (r.ok) { var j = await r.json(); info = { available: true, ai: !!j.ai, models: j.models || [], defaultModel: j.defaultModel }; }
+      return typeof document !== 'undefined' && !!document.querySelector('meta[name="chartalk-server"]') &&
+        typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && typeof fetch === 'function';
+    } catch (e) { return false; }
+  }
+  var detecting = null;
+  function detectServer() {
+    if (serverInfo) return Promise.resolve(serverInfo);
+    if (detecting) return detecting;
+    detecting = (async function () {
+      var info = { available: false, ai: false };
+      var definitive = true;
+      if (hasServerMarker()) {
+        try {
+          var r = await fetch('api/health', { cache: 'no-store' });
+          if (r.ok) { var j = await r.json(); info = { available: true, ai: !!j.ai, models: j.models || [], defaultModel: j.defaultModel }; }
+          else definitive = false;
+        } catch (e) { definitive = false; /* 서버 재시작 중/네트워크 오류: 다음에 다시 확인 */ }
       }
-    } catch (e) { /* 서버 없음 (정적 호스팅/파일) */ }
-    serverInfo = info;
-    // 사용자가 직접 모드를 고른 적이 없으면 서버 AI를 기본으로 쓴다.
-    if (info.ai && !state.settings.modeChosen && state.settings.mode === 'offline') {
-      state.settings.mode = 'server';
-      persist('settings');
-      changed('settings', {});
-    } else if (!info.ai && state.settings.mode === 'server') {
-      state.settings.mode = 'offline';
-      persist('settings');
-      changed('settings', {});
+      // 연결 실패 결과는 캐시하지 않는다(다음 detect에서 다시 시도).
+      if (definitive) serverInfo = info;
+      reconcileMode(info);
+      return info;
+    })();
+    detecting.then(function () { detecting = null; }, function () { detecting = null; });
+    return detecting;
+  }
+  // 저장된 모드를 서버 상태와 맞춘다. importAll/resetAll/detect 뒤에 공통으로 쓴다.
+  //  - 서버 AI가 있으면: 사용자가 고르지 않았거나(기본 offline) 서버 문제로 내려갔던 경우 server로 올린다.
+  //  - 서버 AI가 없으면: server 모드는 offline으로 내리되, 나중에 복구할 수 있게 serverDowngraded를 남긴다.
+  function reconcileMode(info) {
+    info = info || serverInfo;
+    var st = state.settings, before = JSON.stringify(st);
+    if (info && info.ai) {
+      if (st.mode === 'offline' && (!st.modeChosen || st.serverDowngraded)) st.mode = 'server';
+      if (st.mode === 'server') delete st.serverDowngraded;
+    } else if (st.mode === 'server') {
+      if (!info && hasServerMarker()) return; // 아직 확인 중
+      st.mode = 'offline';
+      st.serverDowngraded = true;
     }
-    return info;
+    if (JSON.stringify(st) !== before) { persist('settings'); changed('settings', {}); }
   }
   function serverBase() {
     var href = String(location.href).split('#')[0].split('?')[0];
