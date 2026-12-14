@@ -1,0 +1,32 @@
+import { chromium } from 'playwright';
+import { readFileSync } from 'node:fs';
+const html = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 400, height: 860 } });
+const page = await ctx.newPage();
+const errors = [];
+page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+await page.route('https://host.example/**', r => r.fulfill({ contentType: 'text/html', body: '<html><body><iframe id=f sandbox="allow-scripts" style="width:390px;height:800px"></iframe></body></html>' }));
+await page.goto('https://host.example/a');
+await page.$eval('#f', (f, h) => { f.srcdoc = h; }, html);
+await page.waitForTimeout(1200);
+const fr = page.frames()[1];
+// navigate by hash via script (simulating fixed links)
+await fr.evaluate(() => { location.hash = '#/me'; });
+await page.waitForTimeout(500);
+let dl = null; page.on('download', d => dl = d);
+await fr.locator('[data-testid="export-btn"]').click();
+await page.waitForTimeout(1500);
+console.log('download event?', !!dl);
+console.log('toasts', await fr.locator('[data-testid="toast"]').allTextContents());
+// copy in sandbox
+await fr.evaluate(() => { location.hash = '#/char/seed-ian'; });
+await page.waitForTimeout(400);
+await fr.locator('[data-testid="start-chat"]').click();
+await page.waitForTimeout(400);
+await fr.locator('[data-testid="msg-menu"]').first().click();
+await fr.locator('[data-testid="menu-copy"]').click();
+await page.waitForTimeout(800);
+console.log('toasts2', await fr.locator('[data-testid="toast"]').allTextContents());
+console.log('errors', errors);
+await browser.close();
