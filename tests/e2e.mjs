@@ -431,6 +431,7 @@ test('내보내기 / 가져오기 / 초기화', async ({ page }) => {
   await page.click(tid('start-chat'));
   await page.waitForSelector(tid('msg-assistant'));
   await page.goto(URL_BASE + '#/me');
+  await page.selectOption(tid('mode-select'), 'claude');
   await page.fill(tid('apikey-input'), 'sk-ant-secret-should-not-export');
   await page.click(tid('settings-save'));
   await page.waitForSelector(tid('export-btn'));

@@ -999,8 +999,10 @@
     return k.slice(0, 7) + '••••••' + k.slice(-4);
   }
 
+  var MODE_LABEL = { server: '서버 AI 모드', claude: 'Claude API 모드 (내 키)', offline: '오프라인 데모 모드' };
   function renderMe(page) {
     var s = settings();
+    var srv = CT.server && CT.server.info();
     var persona = s.persona || {};
     var mine = [];
     try { mine = (CT.store.listCharacters({}) || []).filter(function (c) { return c.isMine; }); } catch (e) { mine = []; }
@@ -1008,7 +1010,7 @@
 
     page.innerHTML = headerHTML('마이') +
       '<section class="card profile-card"><div class="profile-av">' + esc((persona.name || '나').slice(0, 1)) + '</div>' +
-      '<div><strong>' + esc(persona.name || '이름 없는 여행자') + '</strong><small>' + esc(s.mode === 'claude' ? 'Claude API 모드' : '오프라인 데모 모드') + '</small></div></section>' +
+      '<div><strong>' + esc(persona.name || '이름 없는 여행자') + '</strong><small>' + esc(MODE_LABEL[s.mode] || MODE_LABEL.offline) + '</small></div></section>' +
       '<form id="settings-form" novalidate>' +
       '<section class="card"><h3>나의 페르소나</h3>' +
       '<label class="field"><span class="field-label">닉네임</span><input class="field-input" data-testid="persona-name" id="persona-name" maxlength="20" placeholder="캐릭터가 부를 이름" value="' + esc(persona.name || '') + '"></label>' +
@@ -1016,9 +1018,11 @@
       '<span class="field-hint">대화에서 {{user}}의 설정으로 사용돼요.</span></label></section>' +
       '<section class="card"><h3>AI 설정</h3>' +
       '<label class="field"><span class="field-label">모드</span><select class="field-input" data-testid="mode-select" id="mode-select">' +
-      opt('offline', '오프라인 데모 (네트워크 없이 동작)', s.mode || 'offline') + opt('claude', 'Claude API', s.mode) + '</select></label>' +
-      '<div id="claude-opts"' + (s.mode === 'claude' ? '' : ' class="dim"') + '>' +
-      '<label class="field"><span class="field-label">API 키</span><input class="field-input" type="password" data-testid="apikey-input" id="apikey-input" autocomplete="off" spellcheck="false" placeholder="' +
+      (srv && srv.ai ? opt('server', '서버 AI (키 없이 바로 사용 · 추천)', s.mode) : '') +
+      opt('claude', '내 Claude API 키 사용', s.mode) + opt('offline', '오프라인 데모 (AI 없이 규칙 기반)', s.mode || 'offline') + '</select>' +
+      '<span class="field-hint">' + (srv && srv.ai ? '서버 AI 모드는 실제 AI(Claude)가 답해요. API 키가 필요 없어요.' : '실제 AI 답변을 받으려면 Claude API 키가 필요해요. 오프라인 데모는 미리 만든 문장으로만 답해요.') + '</span></label>' +
+      '<div id="claude-opts"' + (s.mode === 'offline' ? ' class="dim"' : '') + '>' +
+      '<label class="field" id="key-field"' + (s.mode === 'claude' ? '' : ' hidden') + '><span class="field-label">API 키</span><input class="field-input" type="password" data-testid="apikey-input" id="apikey-input" autocomplete="off" spellcheck="false" placeholder="' +
       esc(s.apiKey ? '저장됨: ' + maskKey(s.apiKey) : 'sk-ant-...') + '">' +
       '<span class="field-hint warn">⚠️ API 키는 이 브라우저의 localStorage에 저장돼요. 공용 기기에서는 사용하지 마세요.' +
       (s.apiKey ? ' <button type="button" class="link-btn" id="clear-key">키 삭제</button>' : '') + '</span></label>' +
@@ -1044,7 +1048,10 @@
       '<p class="footnote">CharTalk 캐릭톡 · 모든 캐릭터는 가상의 인물이며 AI가 생성한 응답은 사실과 다를 수 있어요.</p>';
 
     var modeSel = $('#mode-select', page);
-    modeSel.addEventListener('change', function () { $('#claude-opts', page).classList.toggle('dim', modeSel.value !== 'claude'); });
+    modeSel.addEventListener('change', function () {
+      $('#claude-opts', page).classList.toggle('dim', modeSel.value === 'offline');
+      $('#key-field', page).hidden = modeSel.value !== 'claude';
+    });
     var clearKey = $('#clear-key', page);
     if (clearKey) clearKey.addEventListener('click', function () {
       try { CT.store.saveSettings({ apiKey: '' }); toast('API 키를 삭제했어요'); render(); } catch (e) { toast(errMsg(e), 'error'); }
@@ -1055,6 +1062,7 @@
       var patch = {
         persona: { name: $('#persona-name', page).value.trim(), bio: $('#persona-bio', page).value.trim() },
         mode: modeSel.value,
+        modeChosen: true,
         model: $('#model-select', page).value,
         length: $('#length-select', page).value,
         effort: $('#effort-select', page).value
@@ -1149,4 +1157,10 @@
     try { history.replaceState(null, '', location.href.split('#')[0] + '#/home'); } catch (e) { location.hash = '#/home'; }
   }
   render();
+  // 같은 출처의 CharTalk 서버가 있으면 AI 모드를 켠다(정적 호스팅이면 조용히 오프라인 유지).
+  if (CT.server && CT.server.detect) {
+    CT.server.detect().then(function (info) {
+      if (info && info.ai && S.route && S.route.name === 'me' && !activeModal) render();
+    }).catch(function () { /* ignore */ });
+  }
 })();

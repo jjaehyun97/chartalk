@@ -1,0 +1,14 @@
+[Unit]
+Description=CharTalk app + Claude API relay
+After=network-online.target
+
+[Service]
+WorkingDirectory=/root/workspace/chartalk
+ExecStart=/usr/bin/node /root/workspace/chartalk/server/server.mjs
+Environment=PORT=8795 HOST=127.0.0.1
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

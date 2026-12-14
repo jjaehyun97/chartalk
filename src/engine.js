@@ -286,7 +286,7 @@
    * state
    * ------------------------------------------------------------------ */
   var DEFAULT_SETTINGS = {
-    mode: 'offline', apiKey: '', model: 'claude-opus-5-5', length: 'normal', effort: 'low',
+    mode: 'offline', modeChosen: false, apiKey: '', model: 'claude-opus-5-5', length: 'normal', effort: 'low',
     persona: { name: '', bio: '' }
   };
   var MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
@@ -294,7 +294,8 @@
   function normSettings(s) {
     s = s && typeof s === 'object' ? s : {};
     var out = clone(DEFAULT_SETTINGS);
-    if (s.mode === 'claude' || s.mode === 'offline') out.mode = s.mode;
+    if (s.mode === 'claude' || s.mode === 'offline' || s.mode === 'server') out.mode = s.mode;
+    if (s.modeChosen === true) out.modeChosen = true;
     if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
     if (typeof s.model === 'string' && s.model.trim()) out.model = s.model.trim();
     if (['short', 'normal', 'long'].indexOf(s.length) >= 0) out.length = s.length;
@@ -603,6 +604,8 @@
       '- ' + userName(settings) + '(사용자)의 대사, 생각, 행동을 대신 쓰거나 결정하지 않는다. 오직 ' + character.name + '의 반응만 쓴다.',
       '- 행동·표정·상황 묘사는 *별표*로 감싸고, 대사는 "큰따옴표"로 감싼다.',
       '- 한국어로 자연스럽게 쓴다. 이전 답변의 표현을 그대로 반복하지 말고 이야기를 조금씩 앞으로 진전시킨다.',
+      '- 사용자가 질문하면 얼버무리거나 화제를 돌리지 말고, 캐릭터의 설정과 말투로 질문에 먼저 직접 답한다. 설정에 없는 사실은 캐릭터에 어울리게 정해서 답하고, 한 번 정한 사실은 이후에도 일관되게 유지한다.',
+      '- 사용자가 앞에서 말한 정보(이름, 취향, 있었던 일)를 기억해서 자연스럽게 활용한다.',
       '- 사용자가 *별표*로 쓴 행동에는 그 행동에 대한 반응으로 답한다.',
       '- 노골적인 성적 묘사, 실존 인물 비방, 위험한 실제 정보는 다루지 않고 이야기 안에서 자연스럽게 방향을 돌린다.',
       '- ' + (LENGTH_GUIDE[settings && settings.length] || LENGTH_GUIDE.normal)
@@ -1585,7 +1588,41 @@
     }
     return p;
   }
+  function isOnline(settings) { return !!settings && (settings.mode === 'claude' || settings.mode === 'server'); }
+  // 같은 출처의 CharTalk 서버(/api/health)가 AI 키를 갖고 있는지 확인한다.
+  var serverInfo = null;
+  async function detectServer() {
+    if (serverInfo) return serverInfo;
+    var info = { available: false, ai: false };
+    try {
+      if (typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && typeof fetch === 'function') {
+        var r = await fetch('api/health', { cache: 'no-store' });
+        if (r.ok) { var j = await r.json(); info = { available: true, ai: !!j.ai, models: j.models || [], defaultModel: j.defaultModel }; }
+      }
+    } catch (e) { /* 서버 없음 (정적 호스팅/파일) */ }
+    serverInfo = info;
+    // 사용자가 직접 모드를 고른 적이 없으면 서버 AI를 기본으로 쓴다.
+    if (info.ai && !state.settings.modeChosen && state.settings.mode === 'offline') {
+      state.settings.mode = 'server';
+      persist('settings');
+      changed('settings', {});
+    } else if (!info.ai && state.settings.mode === 'server') {
+      state.settings.mode = 'offline';
+      persist('settings');
+      changed('settings', {});
+    }
+    return info;
+  }
+  function serverBase() {
+    var href = String(location.href).split('#')[0].split('?')[0];
+    return href.replace(/[^/]*$/, '') + 'api/anthropic';
+  }
   async function makeClient(settings) {
+    if (settings.mode === 'server') {
+      var A = await loadSDK();
+      // 키는 서버가 보관한다. 브라우저에는 자리표시자만 둔다.
+      return new A({ apiKey: 'server-managed', baseURL: serverBase(), dangerouslyAllowBrowser: true, maxRetries: 1 });
+    }
     if (!str(settings.apiKey).trim()) {
       var e = new Error('Claude API 키가 없어요. 마이 > AI 설정에서 키를 입력하거나 오프라인 데모 모드를 사용해 주세요.');
       e.friendly = true;
@@ -1687,7 +1724,7 @@
     var sliceIds = slice.map(function (m) { return m.id; });
     var prevSummary = chat.summary;
     var summary;
-    if (settings.mode === 'claude') {
+    if (isOnline(settings)) {
       try { summary = await llmSummary(prevSummary, slice, character, settings, signal); }
       catch (e) {
         if (signal && signal.aborted) return;
@@ -1711,7 +1748,7 @@
    * ------------------------------------------------------------------ */
   async function produce(chat, character, history, opts, salt) {
     var settings = clone(state.settings);
-    if (settings.mode === 'claude') {
+    if (isOnline(settings)) {
       var hist = history.slice(Math.min(chat.summarizedUpTo || 0, history.length));
       return claudeReply(character, settings, chat, hist, opts.onDelta, opts.signal);
     }
@@ -1769,7 +1806,7 @@
       if (c.messages[c.messages.length - 1] !== target) throw new Error('대화가 바뀌어서 다시 생성하지 못했어요.');
       var history = clone(c.messages.slice(0, idx));
       var res;
-      if (state.settings.mode === 'claude') res = await produce(clone(c), clone(ch), history, opts, 'regen');
+      if (isOnline(state.settings)) res = await produce(clone(c), clone(ch), history, opts, 'regen');
       else res = await streamOffline(offlineReply(clone(ch), clone(state.settings), avoidHistory(history, target), 'regen' + target.variants.length), opts.onDelta, opts.signal);
       var text = str(res.text).trim();
       var live = findChat(chatId);
@@ -1844,6 +1881,7 @@
     util: { uid: uid, escapeHtml: escapeHtml, formatRP: formatRP, timeAgo: timeAgo, resizeImage: resizeImage },
     events: events,
     // non-contract helpers (diagnostics / tests)
+    server: { detect: detectServer, info: function () { return serverInfo; } },
     offline: { setSpeed: function (f) { speed = Math.max(0, Number(f) || 0); }, classify: classify, keyword: extractKeyword, reply: function (character, settings, history) { return offlineReply(character, settings || state.settings, history || [], 'x'); } }
   };
 })();
