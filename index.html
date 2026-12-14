@@ -636,7 +636,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
    * state
    * ------------------------------------------------------------------ */
   var DEFAULT_SETTINGS = {
-    mode: 'offline', apiKey: '', model: 'claude-opus-5-5', length: 'normal', effort: 'low',
+    mode: 'offline', modeChosen: false, apiKey: '', model: 'claude-opus-5-5', length: 'normal', effort: 'low',
     persona: { name: '', bio: '' }
   };
   var MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
@@ -644,7 +644,9 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
   function normSettings(s) {
     s = s && typeof s === 'object' ? s : {};
     var out = clone(DEFAULT_SETTINGS);
-    if (s.mode === 'claude' || s.mode === 'offline') out.mode = s.mode;
+    if (s.mode === 'claude' || s.mode === 'offline' || s.mode === 'server') out.mode = s.mode;
+    if (s.modeChosen === true) out.modeChosen = true;
+    if (s.serverDowngraded === true) out.serverDowngraded = true;
     if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
     if (typeof s.model === 'string' && s.model.trim()) out.model = s.model.trim();
     if (['short', 'normal', 'long'].indexOf(s.length) >= 0) out.length = s.length;
@@ -889,6 +891,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
       state.chats = chats;
       state.settings = settings;
       persist('characters'); persist('chats'); persist('settings');
+      reconcileMode();
       changed('import');
       return true;
     },
@@ -899,6 +902,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
       state.settings = clone(DEFAULT_SETTINGS);
       persist('characters'); persist('settings');
       rawSet('version', DATA_VERSION);
+      reconcileMode();
       changed('reset');
       return true;
     }
@@ -953,6 +957,8 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
       '- ' + userName(settings) + '(사용자)의 대사, 생각, 행동을 대신 쓰거나 결정하지 않는다. 오직 ' + character.name + '의 반응만 쓴다.',
       '- 행동·표정·상황 묘사는 *별표*로 감싸고, 대사는 "큰따옴표"로 감싼다.',
       '- 한국어로 자연스럽게 쓴다. 이전 답변의 표현을 그대로 반복하지 말고 이야기를 조금씩 앞으로 진전시킨다.',
+      '- 사용자가 질문하면 얼버무리거나 화제를 돌리지 말고, 캐릭터의 설정과 말투로 질문에 먼저 직접 답한다. 설정에 없는 사실은 캐릭터에 어울리게 정해서 답하고, 한 번 정한 사실은 이후에도 일관되게 유지한다.',
+      '- 사용자가 앞에서 말한 정보(이름, 취향, 있었던 일)를 기억해서 자연스럽게 활용한다.',
       '- 사용자가 *별표*로 쓴 행동에는 그 행동에 대한 반응으로 답한다.',
       '- 노골적인 성적 묘사, 실존 인물 비방, 위험한 실제 정보는 다루지 않고 이야기 안에서 자연스럽게 방향을 돌린다.',
       '- ' + (LENGTH_GUIDE[settings && settings.length] || LENGTH_GUIDE.normal)
@@ -1894,13 +1900,17 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
     var status = e && (e.status || (e.response && e.response.status));
     var tail = ' (마이 > AI 설정에서 오프라인 데모 모드로 전환할 수도 있어요.)';
     var msg;
-    if (status === 401) msg = 'API 키가 올바르지 않아요. 키를 다시 확인해 주세요.';
+    var apiMsg = str(e && e.error && e.error.error && e.error.error.message);
+    // 서버 AI 모드: 서버가 만든 한국어 설명을 그대로 보여 준다.
+    if (apiMsg && /[가-힣]/.test(apiMsg)) msg = apiMsg;
+    else if (status === 401) msg = 'API 키가 올바르지 않아요. 키를 다시 확인해 주세요.';
     else if (status === 403) msg = '이 API 키로는 해당 모델을 사용할 권한이 없어요.';
     else if (status === 404) msg = '선택한 모델을 찾을 수 없어요. 다른 모델을 선택해 보세요.';
     else if (status === 413) msg = '대화가 너무 길어요. 새 대화를 시작해 보세요.';
     else if (status === 429) msg = '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.';
     else if (status === 529 || (status && status >= 500)) msg = 'Claude 서버가 일시적으로 혼잡해요. 잠시 후 다시 시도해 주세요.';
     else if (status === 400) msg = '요청이 거절되었어요: ' + str(e && e.error && e.error.error && e.error.error.message || (e && e.message) || '').slice(0, 160);
+    else if (e && /stream ended|without producing|terminated|premature|aborted|socket hang up|other side closed/i.test(str(e.message))) msg = '답변을 받는 중 연결이 끊겼어요. 다시 시도해 주세요.';
     else if (e && /fetch|network|Failed|ECONN|Connection/i.test(str(e.message || e.name))) msg = '네트워크 연결에 실패했어요. 인터넷 연결을 확인해 주세요.';
     else msg = str(e && e.message) || '알 수 없는 오류가 발생했어요.';
     var err = new Error(msg + (e && e.message && e.message.indexOf('오프라인') >= 0 ? '' : tail));
@@ -1910,6 +1920,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
     return err;
   }
 
+  var HISTORY_CHAR_BUDGET = 36000;
   function toApiMessages(history) {
     var out = [];
     history.forEach(function (m) {
@@ -1919,6 +1930,16 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
       if (last && last.role === m.role) last.content += '\n\n' + t;
       else out.push({ role: m.role, content: t });
     });
+    // 오래된 메시지부터 빼서 전체 길이를 예산 안으로 맞춘다(서버 중계의 길이 상한보다 작게).
+    var total = 0, keep = out.length;
+    for (var i = out.length - 1; i >= 0; i--) {
+      total += out[i].content.length;
+      if (total > HISTORY_CHAR_BUDGET && i < out.length - 1) break;
+      keep = i;
+    }
+    out = out.slice(keep);
+    var lastMsg = out[out.length - 1];
+    if (lastMsg && lastMsg.content.length > HISTORY_CHAR_BUDGET) lastMsg.content = lastMsg.content.slice(-HISTORY_CHAR_BUDGET);
     if (!out.length || out[0].role !== 'user') out.unshift({ role: 'user', content: '(대화 시작)' });
     if (out[out.length - 1].role !== 'user') out.push({ role: 'user', content: '(계속)' });
     return out;
@@ -1935,7 +1956,65 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
     }
     return p;
   }
+  function isOnline(settings) { return !!settings && (settings.mode === 'claude' || settings.mode === 'server'); }
+  // 같은 출처의 CharTalk 서버(/api/health)가 AI 키를 갖고 있는지 확인한다.
+  // 서버가 앱 HTML에 넣어 주는 <meta name="chartalk-server"> 가 있을 때만 확인한다
+  // (GitHub Pages 같은 정적 호스팅에서 404 콘솔 오류를 내지 않도록).
+  var serverInfo = null;
+  function hasServerMarker() {
+    try {
+      return typeof document !== 'undefined' && !!document.querySelector('meta[name="chartalk-server"]') &&
+        typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && typeof fetch === 'function';
+    } catch (e) { return false; }
+  }
+  var detecting = null;
+  function detectServer() {
+    if (serverInfo) return Promise.resolve(serverInfo);
+    if (detecting) return detecting;
+    detecting = (async function () {
+      var info = { available: false, ai: false };
+      var definitive = true;
+      if (hasServerMarker()) {
+        try {
+          var r = await fetch('api/health', { cache: 'no-store' });
+          if (r.ok) { var j = await r.json(); info = { available: true, ai: !!j.ai, models: j.models || [], defaultModel: j.defaultModel }; }
+          else definitive = false;
+        } catch (e) { definitive = false; /* 서버 재시작 중/네트워크 오류: 다음에 다시 확인 */ }
+      }
+      // 연결 실패 결과는 캐시하지 않는다(다음 detect에서 다시 시도).
+      if (definitive) serverInfo = info;
+      reconcileMode(info);
+      return info;
+    })();
+    detecting.then(function () { detecting = null; }, function () { detecting = null; });
+    return detecting;
+  }
+  // 저장된 모드를 서버 상태와 맞춘다. importAll/resetAll/detect 뒤에 공통으로 쓴다.
+  //  - 서버 AI가 있으면: 사용자가 고르지 않았거나(기본 offline) 서버 문제로 내려갔던 경우 server로 올린다.
+  //  - 서버 AI가 없으면: server 모드는 offline으로 내리되, 나중에 복구할 수 있게 serverDowngraded를 남긴다.
+  function reconcileMode(info) {
+    info = info || serverInfo;
+    var st = state.settings, before = JSON.stringify(st);
+    if (info && info.ai) {
+      if (st.mode === 'offline' && (!st.modeChosen || st.serverDowngraded)) st.mode = 'server';
+      if (st.mode === 'server') delete st.serverDowngraded;
+    } else if (st.mode === 'server') {
+      if (!info && hasServerMarker()) return; // 아직 확인 중
+      st.mode = 'offline';
+      st.serverDowngraded = true;
+    }
+    if (JSON.stringify(st) !== before) { persist('settings'); changed('settings', {}); }
+  }
+  function serverBase() {
+    var href = String(location.href).split('#')[0].split('?')[0];
+    return href.replace(/[^/]*$/, '') + 'api/anthropic';
+  }
   async function makeClient(settings) {
+    if (settings.mode === 'server') {
+      var A = await loadSDK();
+      // 키는 서버가 보관한다. 브라우저에는 자리표시자만 둔다.
+      return new A({ apiKey: 'server-managed', baseURL: serverBase(), dangerouslyAllowBrowser: true, maxRetries: 1 });
+    }
     if (!str(settings.apiKey).trim()) {
       var e = new Error('Claude API 키가 없어요. 마이 > AI 설정에서 키를 입력하거나 오프라인 데모 모드를 사용해 주세요.');
       e.friendly = true;
@@ -2037,7 +2116,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
     var sliceIds = slice.map(function (m) { return m.id; });
     var prevSummary = chat.summary;
     var summary;
-    if (settings.mode === 'claude') {
+    if (isOnline(settings)) {
       try { summary = await llmSummary(prevSummary, slice, character, settings, signal); }
       catch (e) {
         if (signal && signal.aborted) return;
@@ -2061,7 +2140,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
    * ------------------------------------------------------------------ */
   async function produce(chat, character, history, opts, salt) {
     var settings = clone(state.settings);
-    if (settings.mode === 'claude') {
+    if (isOnline(settings)) {
       var hist = history.slice(Math.min(chat.summarizedUpTo || 0, history.length));
       return claudeReply(character, settings, chat, hist, opts.onDelta, opts.signal);
     }
@@ -2119,7 +2198,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
       if (c.messages[c.messages.length - 1] !== target) throw new Error('대화가 바뀌어서 다시 생성하지 못했어요.');
       var history = clone(c.messages.slice(0, idx));
       var res;
-      if (state.settings.mode === 'claude') res = await produce(clone(c), clone(ch), history, opts, 'regen');
+      if (isOnline(state.settings)) res = await produce(clone(c), clone(ch), history, opts, 'regen');
       else res = await streamOffline(offlineReply(clone(ch), clone(state.settings), avoidHistory(history, target), 'regen' + target.variants.length), opts.onDelta, opts.signal);
       var text = str(res.text).trim();
       var live = findChat(chatId);
@@ -2194,6 +2273,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
     util: { uid: uid, escapeHtml: escapeHtml, formatRP: formatRP, timeAgo: timeAgo, resizeImage: resizeImage },
     events: events,
     // non-contract helpers (diagnostics / tests)
+    server: { detect: detectServer, info: function () { return serverInfo; } },
     offline: { setSpeed: function (f) { speed = Math.max(0, Number(f) || 0); }, classify: classify, keyword: extractKeyword, reply: function (character, settings, history) { return offlineReply(character, settings || state.settings, history || [], 'x'); } }
   };
 })();
@@ -3199,8 +3279,10 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
     return k.slice(0, 7) + '••••••' + k.slice(-4);
   }
 
+  var MODE_LABEL = { server: '서버 AI 모드', claude: 'Claude API 모드 (내 키)', offline: '오프라인 데모 모드' };
   function renderMe(page) {
     var s = settings();
+    var srv = CT.server && CT.server.info();
     var persona = s.persona || {};
     var mine = [];
     try { mine = (CT.store.listCharacters({}) || []).filter(function (c) { return c.isMine; }); } catch (e) { mine = []; }
@@ -3208,7 +3290,7 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
 
     page.innerHTML = headerHTML('마이') +
       '<section class="card profile-card"><div class="profile-av">' + esc((persona.name || '나').slice(0, 1)) + '</div>' +
-      '<div><strong>' + esc(persona.name || '이름 없는 여행자') + '</strong><small>' + esc(s.mode === 'claude' ? 'Claude API 모드' : '오프라인 데모 모드') + '</small></div></section>' +
+      '<div><strong>' + esc(persona.name || '이름 없는 여행자') + '</strong><small>' + esc(MODE_LABEL[s.mode] || MODE_LABEL.offline) + '</small></div></section>' +
       '<form id="settings-form" novalidate>' +
       '<section class="card"><h3>나의 페르소나</h3>' +
       '<label class="field"><span class="field-label">닉네임</span><input class="field-input" data-testid="persona-name" id="persona-name" maxlength="20" placeholder="캐릭터가 부를 이름" value="' + esc(persona.name || '') + '"></label>' +
@@ -3216,9 +3298,12 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
       '<span class="field-hint">대화에서 {{user}}의 설정으로 사용돼요.</span></label></section>' +
       '<section class="card"><h3>AI 설정</h3>' +
       '<label class="field"><span class="field-label">모드</span><select class="field-input" data-testid="mode-select" id="mode-select">' +
-      opt('offline', '오프라인 데모 (네트워크 없이 동작)', s.mode || 'offline') + opt('claude', 'Claude API', s.mode) + '</select></label>' +
-      '<div id="claude-opts"' + (s.mode === 'claude' ? '' : ' class="dim"') + '>' +
-      '<label class="field"><span class="field-label">API 키</span><input class="field-input" type="password" data-testid="apikey-input" id="apikey-input" autocomplete="off" spellcheck="false" placeholder="' +
+      (srv && srv.ai ? opt('server', '서버 AI (키 없이 바로 사용 · 추천)', s.mode)
+        : s.mode === 'server' ? opt('server', '서버 AI (연결 확인 중…)', s.mode) : '') +
+      opt('claude', '내 Claude API 키 사용', s.mode) + opt('offline', '오프라인 데모 (AI 없이 규칙 기반)', s.mode || 'offline') + '</select>' +
+      '<span class="field-hint">' + (srv && srv.ai ? '서버 AI 모드는 실제 AI(Claude)가 답해요. API 키가 필요 없어요.' : '실제 AI 답변을 받으려면 Claude API 키가 필요해요. 오프라인 데모는 미리 만든 문장으로만 답해요.') + '</span></label>' +
+      '<div id="claude-opts"' + (s.mode === 'offline' ? ' class="dim"' : '') + '>' +
+      '<label class="field" id="key-field"' + (s.mode === 'claude' ? '' : ' hidden') + '><span class="field-label">API 키</span><input class="field-input" type="password" data-testid="apikey-input" id="apikey-input" autocomplete="off" spellcheck="false" placeholder="' +
       esc(s.apiKey ? '저장됨: ' + maskKey(s.apiKey) : 'sk-ant-...') + '">' +
       '<span class="field-hint warn">⚠️ API 키는 이 브라우저의 localStorage에 저장돼요. 공용 기기에서는 사용하지 마세요.' +
       (s.apiKey ? ' <button type="button" class="link-btn" id="clear-key">키 삭제</button>' : '') + '</span></label>' +
@@ -3244,7 +3329,14 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
       '<p class="footnote">CharTalk 캐릭톡 · 모든 캐릭터는 가상의 인물이며 AI가 생성한 응답은 사실과 다를 수 있어요.</p>';
 
     var modeSel = $('#mode-select', page);
-    modeSel.addEventListener('change', function () { $('#claude-opts', page).classList.toggle('dim', modeSel.value !== 'claude'); });
+    var form = $('#settings-form', page);
+    form.addEventListener('input', function () { form.dataset.dirty = '1'; });
+    form.addEventListener('change', function () { form.dataset.dirty = '1'; });
+    modeSel.addEventListener('change', function () {
+      form.dataset.modeTouched = '1';
+      $('#claude-opts', page).classList.toggle('dim', modeSel.value === 'offline');
+      $('#key-field', page).hidden = modeSel.value !== 'claude';
+    });
     var clearKey = $('#clear-key', page);
     if (clearKey) clearKey.addEventListener('click', function () {
       try { CT.store.saveSettings({ apiKey: '' }); toast('API 키를 삭제했어요'); render(); } catch (e) { toast(errMsg(e), 'error'); }
@@ -3260,6 +3352,8 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
         effort: $('#effort-select', page).value
       };
       if (keyIn) patch.apiKey = keyIn;
+      // 모드를 실제로 바꿨을 때만 '직접 고름'으로 기억한다(닉네임만 저장해도 고정되지 않게).
+      if (patch.mode !== cur.mode) { patch.modeChosen = true; patch.serverDowngraded = false; }
       try {
         CT.store.saveSettings(patch);
         var finalKey = keyIn || cur.apiKey;
@@ -3349,6 +3443,36 @@ select.field-input { -webkit-appearance: none; appearance: none; padding-right: 
     try { history.replaceState(null, '', location.href.split('#')[0] + '#/home'); } catch (e) { location.hash = '#/home'; }
   }
   render();
+  // 같은 출처의 CharTalk 서버가 있으면 AI 모드를 켠다(정적 호스팅이면 조용히 오프라인 유지).
+  function runDetect() {
+    if (!(CT.server && CT.server.detect) || CT.server.info()) return;
+    CT.server.detect().then(function (info) {
+      if (!(info && info.ai && S.route && S.route.name === 'me' && !activeModal)) return;
+      var form = document.getElementById('settings-form');
+      if (form && form.dataset.dirty) {
+        // 사용자가 입력 중이면 화면을 다시 그리지 않고 모드 선택지만 갱신한다.
+        var sel = document.getElementById('mode-select');
+        var cur = sel && sel.querySelector('option[value="server"]');
+        if (sel && !cur) {
+          var o = document.createElement('option');
+          o.value = 'server'; o.textContent = '서버 AI (키 없이 바로 사용 · 추천)';
+          sel.insertBefore(o, sel.firstChild);
+        } else if (cur) cur.textContent = '서버 AI (키 없이 바로 사용 · 추천)';
+        if (sel && !form.dataset.modeTouched) {
+          sel.value = CT.store.getSettings().mode;
+          var co = document.getElementById('claude-opts'), kf = document.getElementById('key-field');
+          if (co) co.classList.toggle('dim', sel.value === 'offline');
+          if (kf) kf.hidden = sel.value !== 'claude';
+        }
+        return;
+      }
+      render();
+    }).catch(function () { /* ignore */ });
+  }
+  runDetect();
+  // 첫 확인이 연결 실패였다면(서버 재시작 중 등) 마이 화면에 들어오거나 온라인이 될 때 다시 확인한다.
+  window.addEventListener('hashchange', function () { if (/^#\/me/.test(location.hash)) runDetect(); });
+  window.addEventListener('online', runDetect);
 })();
 
 </script>
